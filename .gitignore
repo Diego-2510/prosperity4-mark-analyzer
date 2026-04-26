@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+output/
+# keep code, exclude raw data by default
+*.csv
