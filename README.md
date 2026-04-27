@@ -47,7 +47,7 @@ All artifacts are written to `./output/`:
 Requires **Python ≥ 3.9**.
 
 ```bash
-git clone https://github.com/<your-user>/prosperity4-mark-analyzer.git
+git clone https://github.com/diego-2510/prosperity4-mark-analyzer.git
 cd prosperity4-mark-analyzer
 pip install -r requirements.txt
 ```
