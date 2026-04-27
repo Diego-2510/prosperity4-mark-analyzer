@@ -5,3 +5,4 @@ __pycache__/
 output/
 # keep code, exclude raw data by default
 *.csv
+.streamlit/

@@ -52,14 +52,6 @@ cd prosperity4-mark-analyzer
 pip install -r requirements.txt
 ```
 
-`requirements.txt`:
-
-```
-pandas>=2.0
-numpy>=1.24
-matplotlib>=3.7
-```
-
 ---
 
 ## Usage
@@ -102,6 +94,34 @@ prices_round_4_day_3-3.csv
 | Mark 49 | MarketMaker (slight short) | VELVETFRUIT_EXTRACT | Mild bearish hedger |
 | Mark 55 | Opportunistic | VELVETFRUIT_EXTRACT | High-volume noise |
 | Mark 67 | Accumulator (Long-Bias) | VELVETFRUIT_EXTRACT | Buy-only flow — bullish extract signal |
+
+---
+
+## Interactive Dashboard
+
+For exploration with zoom/pan and on-the-fly filtering, run the
+Streamlit app instead of the CLI:
+
+```bash
+pip install -r requirements.txt
+streamlit run dashboard.py
+```
+
+Opens a local web UI at <http://localhost:8501> with:
+
+- **Sidebar filters**: data folder, min. trades, symbols, marks, day range,
+  mid-price overlay, log scale
+- **Tab 1 – Tactics per symbol**: Plotly scatter with buys (▲) / sells (▼),
+  mid-price overlay, click legend to hide/show marks, box-zoom by dragging
+- **Tab 2 – Heatmap**: net position per Mark × Symbol
+- **Tab 3 – Cumulative position**: per-mark equity-like curves, unified hover
+- **Tab 4 – Summary table**: sortable grid with role classification and CSV export
+
+Shortcuts inside every chart:
+- **Zoom**: drag a box on the plot area
+- **Pan**: hold Shift and drag
+- **Reset**: double-click
+- **Hide/show series**: click on legend entries
 
 ---
 
