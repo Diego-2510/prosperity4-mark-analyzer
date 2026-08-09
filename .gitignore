@@ -1,8 +1,26 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
 .venv/
-.ipynb_checkpoints/
+venv/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Generated output
 output/
-# keep code, exclude raw data by default
+
+# Raw competition data
 *.csv
+
+# Streamlit local config
 .streamlit/

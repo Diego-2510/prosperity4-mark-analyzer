@@ -1,290 +1,410 @@
 #!/usr/bin/env python3
-"""
-IMC Prosperity 4 - Round 4: Interactive Mark Counterparty Dashboard
-===================================================================
-Streamlit UI for exploring Mark trading tactics with zoom/pan.
-
-Start:
-    pip install -r requirements.txt
-    streamlit run dashboard.py
-"""
-
 from __future__ import annotations
-import glob, os
+
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-# ---------------------------------------------------------------
-# Page config
-# ---------------------------------------------------------------
+from analysis import (
+    AnalyzerError,
+    build_mark_flow,
+    compute_summary,
+    filter_active_flow,
+    load_dataset,
+)
+
 st.set_page_config(
-    page_title="Prosperity 4 – Mark Analyzer",
+    page_title=("Prosperity 4 - Mark Analyzer"),
     page_icon="📈",
     layout="wide",
 )
 
-# ---------------------------------------------------------------
-# Data loading (cached)
-# ---------------------------------------------------------------
-@st.cache_data(show_spinner="Loading CSVs…")
-def load_data(data_dir: str):
-    trade_files = sorted(glob.glob(os.path.join(data_dir, "trades_round_4_day_*.csv")))
-    price_files = sorted(glob.glob(os.path.join(data_dir, "prices_round_4_day_*.csv")))
-    if not trade_files:
-        return pd.DataFrame(), pd.DataFrame()
 
-    def _read(files):
-        frames = []
-        for f in files:
-            df = pd.read_csv(f, sep=";")
-            digits = "".join(ch for ch in os.path.basename(f).split("day_")[1] if ch.isdigit())
-            day = int(digits[:1]) if digits else 0
-            df["day"] = day
-            df["t_global"] = df["day"] * 1_000_000 + df["timestamp"]
-            frames.append(df)
-        return pd.concat(frames, ignore_index=True).sort_values("t_global")
+@st.cache_data(show_spinner=("Loading CSVs..."))
+def load_dashboard_data(
+    data_dir: str,
+) -> tuple[
+    pd.DataFrame,
+    pd.DataFrame,
+]:
+    dataset = load_dataset(data_dir)
 
-    return _read(trade_files), (_read(price_files) if price_files else pd.DataFrame())
+    return (
+        build_mark_flow(dataset.trades),
+        dataset.prices,
+    )
 
 
-def build_long(trades: pd.DataFrame) -> pd.DataFrame:
-    buy  = trades.rename(columns={"buyer":  "mark"}).assign(side=+1)
-    sell = trades.rename(columns={"seller": "mark"}).assign(side=-1)
-    cols = ["t_global", "day", "timestamp", "mark", "symbol", "price", "quantity", "side"]
-    long = pd.concat([buy[cols], sell[cols]], ignore_index=True)
-    long = long[long["mark"].astype(str).str.startswith("Mark")].copy()
-    long["signed_qty"] = long["side"] * long["quantity"]
-    long["side_label"] = long["side"].map({1: "BUY", -1: "SELL"})
-    return long
+st.sidebar.title("Settings")
 
+data_dir = st.sidebar.text_input(
+    "CSV folder",
+    value=".",
+)
 
-def tactic_stats(g: pd.DataFrame) -> pd.Series:
-    buys, sells = g[g["side"] == 1], g[g["side"] == -1]
-    avg_b = (buys ["price"] * buys ["quantity"]).sum() / max(buys ["quantity"].sum(), 1)
-    avg_s = (sells["price"] * sells["quantity"]).sum() / max(sells["quantity"].sum(), 1)
-    return pd.Series({
-        "n_trades":     len(g),
-        "buy_vol":      int(buys ["quantity"].sum()),
-        "sell_vol":     int(sells["quantity"].sum()),
-        "net_qty":      int(g["signed_qty"].sum()),
-        "avg_buy_px":   round(float(avg_b), 2),
-        "avg_sell_px":  round(float(avg_s), 2),
-        "edge_per_lot": round(float(avg_s - avg_b), 2),
-    })
+min_trades = st.sidebar.slider(
+    "Min. trades per (Mark, Symbol)",
+    1,
+    50,
+    3,
+)
 
+try:
+    flow, prices = load_dashboard_data(data_dir)
+except AnalyzerError as exc:
+    st.error(str(exc))
 
-def classify(row: pd.Series) -> str:
-    tot = row["buy_vol"] + row["sell_vol"]
-    if tot == 0: return "Inactive"
-    if row["edge_per_lot"] > 1 and row["buy_vol"] > 0 and row["sell_vol"] > 0:
-        return "MarketMaker"
-    if row["net_qty"] >  0.6 * tot: return "Accumulator (Long-Bias)"
-    if row["net_qty"] < -0.6 * tot: return "Distributor (Short-Bias)"
-    return "Opportunistic"
-
-
-# ---------------------------------------------------------------
-# Sidebar – Controls
-# ---------------------------------------------------------------
-st.sidebar.title("⚙️ Settings")
-
-data_dir = st.sidebar.text_input("CSV folder", value=".")
-min_trades = st.sidebar.slider("Min. trades per (Mark, Symbol)", 1, 50, 3)
-
-trades, prices = load_data(data_dir)
-
-if trades.empty:
-    st.error(f"No `trades_round_4_day_*.csv` files found in `{os.path.abspath(data_dir)}`.")
     st.stop()
 
-long = build_long(trades)
+st.title("Prosperity 4 - Mark Counterparty Analyzer")
 
-all_symbols = sorted(long["symbol"].unique())
-all_marks   = sorted(long["mark"].unique())
+st.caption(
+    "Descriptive analysis of "
+    "observed Round-4 counterparty "
+    "flow. Behavior labels are "
+    "heuristics, not evidence of "
+    "profitability or informed trading."
+)
+
+if flow.empty:
+    st.warning("Trade files loaded successfully, but no Mark counterparties were found.")
+
+    st.stop()
+
+all_symbols = sorted(flow["symbol"].unique())
+
+all_marks = sorted(flow["mark"].unique())
 
 selected_symbols = st.sidebar.multiselect(
-    "Symbols", all_symbols, default=all_symbols
+    "Symbols",
+    all_symbols,
+    default=all_symbols,
 )
+
 selected_marks = st.sidebar.multiselect(
-    "Marks", all_marks, default=all_marks
+    "Marks",
+    all_marks,
+    default=all_marks,
 )
 
-day_min, day_max = int(long["day"].min()), int(long["day"].max())
-day_range = st.sidebar.slider("Days", day_min, day_max, (day_min, day_max))
+day_min = int(flow["day"].min())
 
-show_mid = st.sidebar.checkbox("Show mid-price overlay", value=True)
-log_y    = st.sidebar.checkbox("Logarithmic Y-axis", value=False)
+day_max = int(flow["day"].max())
 
-# ---------------------------------------------------------------
-# Filter
-# ---------------------------------------------------------------
-f = long[
-    long["symbol"].isin(selected_symbols) &
-    long["mark"].isin(selected_marks) &
-    long["day"].between(*day_range)
-]
+if day_min == day_max:
+    day_range = (
+        day_min,
+        day_max,
+    )
 
-counts = f.groupby(["mark", "symbol"]).size().rename("n_trades").reset_index()
-active = counts[counts["n_trades"] >= min_trades]
-f = f.merge(active[["mark", "symbol"]], on=["mark", "symbol"])
+    st.sidebar.caption(f"Day: {day_min}")
+else:
+    day_range = st.sidebar.slider(
+        "Days",
+        day_min,
+        day_max,
+        (
+            day_min,
+            day_max,
+        ),
+    )
 
-# ---------------------------------------------------------------
-# Header / KPIs
-# ---------------------------------------------------------------
-st.title("📈 Prosperity 4 – Mark Counterparty Dashboard")
-st.caption("Round 4 · Protein Snackpacks · Velvetfruit Extract · VEV Vouchers")
+show_mid = st.sidebar.checkbox(
+    "Show mid-price overlay",
+    value=True,
+)
+
+log_y = st.sidebar.checkbox(
+    "Logarithmic Y-axis",
+    value=False,
+)
+
+filtered = flow[
+    flow["symbol"].isin(selected_symbols)
+    & flow["mark"].isin(selected_marks)
+    & flow["day"].between(*day_range)
+].copy()
+
+filtered = filter_active_flow(
+    filtered,
+    min_trades,
+)
+
+summary = compute_summary(
+    filtered,
+    min_trades=1,
+)
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Trades (filtered)",          f"{len(f):,}")
-c2.metric("Active Marks",               f["mark"].nunique())
-c3.metric("Symbols",                    f["symbol"].nunique())
-c4.metric("(Mark, Symbol) pairs ≥ min", len(active))
 
-if f.empty:
-    st.warning("No trades match the current filters. Adjust Symbols / Marks / Days / Min. trades.")
+c1.metric(
+    "Observed Mark-side rows",
+    f"{len(filtered):,}",
+)
+
+c2.metric(
+    "Active Marks",
+    filtered["mark"].nunique(),
+)
+
+c3.metric(
+    "Symbols",
+    filtered["symbol"].nunique(),
+)
+
+c4.metric(
+    "Active pairs",
+    len(summary),
+)
+
+if filtered.empty:
+    st.warning("No observations match the current filters.")
+
     st.stop()
 
-# ---------------------------------------------------------------
-# Tabs
-# ---------------------------------------------------------------
-tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 Tactics per Symbol",
-    "🔥 Net-Position Heatmap",
-    "📉 Cumulative Position",
-    "📋 Summary Table",
-])
+tab1, tab2, tab3, tab4 = st.tabs(
+    [
+        "Tactics per Symbol",
+        "Net Quantity Heatmap",
+        "Cumulative Net Quantity",
+        "Summary Table",
+    ]
+)
 
-# ---- Tab 1: Scatter with Mid-Overlay ----
 with tab1:
-    sym_for_plot = st.selectbox(
+    symbol = st.selectbox(
         "Select symbol",
-        sorted(f["symbol"].unique()),
-        key="sym_tab1",
+        sorted(filtered["symbol"].unique()),
     )
-    sub = f[f["symbol"] == sym_for_plot]
+
+    subset = filtered[filtered["symbol"] == symbol]
 
     fig = go.Figure()
 
-    if show_mid and not prices.empty and "product" in prices.columns:
-        p = prices[prices["product"] == sym_for_plot][["t_global", "mid_price"]].dropna()
-        p = p[p["t_global"].between(
-            day_range[0] * 1_000_000,
-            (day_range[1] + 1) * 1_000_000 - 1,
-        )]
-        if not p.empty:
-            fig.add_trace(go.Scatter(
-                x=p["t_global"], y=p["mid_price"],
-                mode="lines", name="mid",
-                line=dict(color="grey", width=1), opacity=0.6,
-                hovertemplate="t=%{x}<br>mid=%{y}<extra></extra>",
-            ))
+    if show_mid and not prices.empty:
+        price_subset = prices[
+            (prices["product"].astype(str) == symbol) & prices["day"].between(*day_range)
+        ][
+            [
+                "t_global",
+                "mid_price",
+            ]
+        ].dropna()
+
+        if not price_subset.empty:
+            fig.add_trace(
+                go.Scatter(
+                    x=price_subset["t_global"],
+                    y=price_subset["mid_price"],
+                    mode="lines",
+                    name="mid",
+                    line={
+                        "color": "grey",
+                        "width": 1,
+                    },
+                    opacity=0.6,
+                    hovertemplate=("t=%{x}<br>mid=%{y}<extra></extra>"),
+                )
+            )
 
     palette = px.colors.qualitative.Dark24
-    for i, m in enumerate(sorted(sub["mark"].unique())):
-        color = palette[i % len(palette)]
-        for side, marker_sym in [("BUY", "triangle-up"), ("SELL", "triangle-down")]:
-            d = sub[(sub["mark"] == m) & (sub["side_label"] == side)]
-            if d.empty: continue
-            fig.add_trace(go.Scatter(
-                x=d["t_global"], y=d["price"],
-                mode="markers",
-                name=f"{m} {side}",
-                marker=dict(color=color, symbol=marker_sym, size=8,
-                            line=dict(color="black", width=0.3)),
-                customdata=np.stack([d["quantity"], d["day"]], axis=-1),
-                hovertemplate=(
-                    f"{m} {side}<br>t=%{{x}}<br>price=%{{y}}"
-                    "<br>qty=%{customdata[0]}<br>day=%{customdata[1]}<extra></extra>"
-                ),
-            ))
+
+    for index, mark in enumerate(sorted(subset["mark"].unique())):
+        color = palette[index % len(palette)]
+
+        for (
+            side_label,
+            marker_symbol,
+        ) in (
+            (
+                "BUY",
+                "triangle-up",
+            ),
+            (
+                "SELL",
+                "triangle-down",
+            ),
+        ):
+            side_data = subset[(subset["mark"] == mark) & (subset["side_label"] == side_label)]
+
+            if side_data.empty:
+                continue
+
+            fig.add_trace(
+                go.Scatter(
+                    x=side_data["t_global"],
+                    y=side_data["price"],
+                    mode="markers",
+                    name=(f"{mark} {side_label}"),
+                    marker={
+                        "color": color,
+                        "symbol": (marker_symbol),
+                        "size": 8,
+                        "line": {
+                            "color": "black",
+                            "width": 0.3,
+                        },
+                    },
+                    customdata=(
+                        np.stack(
+                            [
+                                side_data["quantity"],
+                                side_data["day"],
+                            ],
+                            axis=-1,
+                        )
+                    ),
+                    hovertemplate=(
+                        f"{mark} "
+                        f"{side_label}"
+                        "<br>t=%{x}"
+                        "<br>price=%{y}"
+                        "<br>qty="
+                        "%{customdata[0]}"
+                        "<br>day="
+                        "%{customdata[1]}"
+                        "<extra></extra>"
+                    ),
+                )
+            )
 
     fig.update_layout(
-        title=f"Mark tactics on {sym_for_plot}",
-        xaxis_title="Global timestamp (day × 1e6 + t)",
+        title=(f"Observed Mark flow on {symbol}"),
+        xaxis_title=("Global timestamp (day x 1e6 + timestamp)"),
         yaxis_title="Price",
-        yaxis_type="log" if log_y else "linear",
-        height=650, hovermode="closest",
-        legend=dict(orientation="v", x=1.02, y=1),
+        yaxis_type=("log" if log_y else "linear"),
+        height=650,
+        hovermode="closest",
+        legend={
+            "orientation": "v",
+            "x": 1.02,
+            "y": 1,
+        },
         dragmode="zoom",
     )
-    st.plotly_chart(fig, use_container_width=True, theme="streamlit")
-    st.caption("🔍 Zoom: drag a box · Pan: Shift+drag · Reset: double-click · Hide/show: click legend")
 
-# ---- Tab 2: Heatmap ----
-with tab2:
-    summary = (f.groupby(["mark", "symbol"])
-                 .apply(tactic_stats, include_groups=False).reset_index())
-    if summary.empty:
-        st.info("No data available for heatmap.")
-    else:
-        summary["role"] = summary.apply(classify, axis=1)
-        piv = summary.pivot_table(index="mark", columns="symbol",
-                                  values="net_qty", fill_value=0)
-        vmax = max(abs(piv.values).max(), 1)
-        fig_hm = px.imshow(
-            piv.values,
-            x=list(piv.columns), y=list(piv.index),
-            color_continuous_scale="RdBu_r",
-            zmin=-vmax, zmax=vmax,
-            text_auto=True, aspect="auto",
-            labels=dict(x="Symbol", y="Mark", color="Net qty"),
-        )
-        fig_hm.update_layout(
-            title="Net position (Buy − Sell) per Mark × Symbol",
-            height=max(350, 55 * piv.shape[0]),
-        )
-        st.plotly_chart(fig_hm, use_container_width=True)
-        st.caption("Red = net short · Blue = net long · White = neutral")
-
-# ---- Tab 3: Cumulative Position ----
-with tab3:
-    per_symbol = st.checkbox("Filter by single symbol", value=False)
-    if per_symbol:
-        sym_cum = st.selectbox("Symbol", sorted(f["symbol"].unique()), key="sym_tab3")
-        src = f[f["symbol"] == sym_cum].copy()
-    else:
-        src = f.copy()
-
-    src = src.sort_values("t_global")
-    src["cum"] = src.groupby("mark")["signed_qty"].cumsum()
-
-    fig_cum = px.line(
-        src, x="t_global", y="cum", color="mark",
-        title="Cumulative net position per Mark",
-        labels={"t_global": "Global timestamp", "cum": "Cumulative signed qty"},
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
     )
-    fig_cum.add_hline(y=0, line_color="black", line_width=0.5)
-    fig_cum.update_layout(height=600, hovermode="x unified")
-    st.plotly_chart(fig_cum, use_container_width=True)
 
-# ---- Tab 4: Summary Table ----
-with tab4:
-    summary = (f.groupby(["mark", "symbol"])
-                 .apply(tactic_stats, include_groups=False).reset_index())
-    if summary.empty:
-        st.info("No data available.")
+with tab2:
+    pivot = summary.pivot_table(
+        index="mark",
+        columns="symbol",
+        values="net_qty",
+        fill_value=0,
+    )
+
+    vmax = max(
+        float(np.abs(pivot.values).max()),
+        1.0,
+    )
+
+    heatmap = px.imshow(
+        pivot.values,
+        x=list(pivot.columns),
+        y=list(pivot.index),
+        color_continuous_scale=("RdBu_r"),
+        zmin=-vmax,
+        zmax=vmax,
+        text_auto=True,
+        aspect="auto",
+        labels={
+            "x": "Symbol",
+            "y": "Mark",
+            "color": ("Net quantity"),
+        },
+    )
+
+    heatmap.update_layout(
+        title=("Observed net quantity (Buy - Sell) per Mark x Symbol"),
+        height=max(
+            350,
+            55 * pivot.shape[0],
+        ),
+    )
+
+    st.plotly_chart(
+        heatmap,
+        use_container_width=True,
+    )
+
+with tab3:
+    per_symbol = st.checkbox(
+        "Filter by single symbol",
+        value=False,
+    )
+
+    if per_symbol:
+        selected = st.selectbox(
+            "Symbol",
+            sorted(filtered["symbol"].unique()),
+            key="cumulative_symbol",
+        )
+
+        cumulative_source = filtered[filtered["symbol"] == selected].copy()
     else:
-        summary["role"] = summary.apply(classify, axis=1)
-        summary = summary.sort_values(["symbol", "n_trades"],
-                                      ascending=[True, False])
+        cumulative_source = filtered.copy()
 
-        role_filter = st.multiselect(
-            "Filter by role",
-            sorted(summary["role"].unique()),
-            default=sorted(summary["role"].unique()),
-        )
-        summary = summary[summary["role"].isin(role_filter)]
+    cumulative_source = cumulative_source.sort_values("t_global")
 
-        st.dataframe(summary, use_container_width=True, height=600)
-        st.download_button(
-            "⬇️ Download summary as CSV",
-            summary.to_csv(index=False).encode("utf-8"),
-            file_name="mark_behavior_summary.csv",
-            mime="text/csv",
-        )
+    cumulative_source["cum"] = cumulative_source.groupby("mark")["signed_qty"].cumsum()
+
+    cumulative = px.line(
+        cumulative_source,
+        x="t_global",
+        y="cum",
+        color="mark",
+        title=("Cumulative observed net quantity per Mark"),
+        labels={
+            "t_global": ("Global timestamp"),
+            "cum": ("Cumulative signed quantity"),
+        },
+    )
+
+    cumulative.add_hline(
+        y=0,
+        line_color="black",
+        line_width=0.5,
+    )
+
+    cumulative.update_layout(
+        height=600,
+        hovermode="x unified",
+    )
+
+    st.plotly_chart(
+        cumulative,
+        use_container_width=True,
+    )
+
+with tab4:
+    role_filter = st.multiselect(
+        "Filter by behavior label",
+        sorted(summary["behavior_label"].unique()),
+        default=sorted(summary["behavior_label"].unique()),
+    )
+
+    visible_summary = summary[summary["behavior_label"].isin(role_filter)]
+
+    st.dataframe(
+        visible_summary,
+        use_container_width=True,
+        height=600,
+    )
+
+    st.download_button(
+        "Download summary as CSV",
+        visible_summary.to_csv(index=False).encode("utf-8"),
+        file_name=("mark_behavior_summary.csv"),
+        mime="text/csv",
+    )
 
 st.sidebar.divider()
-st.sidebar.caption("© 2026 · prosperity4-mark-analyzer")
+
+st.sidebar.caption(f"Data directory: {Path(data_dir).expanduser()}")
